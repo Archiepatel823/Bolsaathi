@@ -1,0 +1,128 @@
+import asyncio
+import base64
+import json
+import logging
+import time
+from google.genai import types
+from fastapi import WebSocket, WebSocketDisconnect
+from app.core.config import settings
+from app.core.exceptions import DomainError
+from app.services.commerce import dispatch, token_hash
+from app.voice.gemini_client import client, config
+from app.voice.tools import execute_tool
+
+log = logging.getLogger('bolsaathi')
+
+
+class VoiceManager:
+    def __init__(self):
+        self.handles = {}
+        self.active = set()
+
+    async def run(self, ws: WebSocket):
+        if ws.headers.get('origin') not in settings.cors_origins:
+            log.warning('Voice origin rejected origin=%r; check CORS_ORIGINS', (ws.headers.get('origin') or '')[:200])
+            await ws.close(code=1008); return
+        await ws.accept()
+        key = None
+        try:
+            raw = await asyncio.wait_for(ws.receive_text(), 10)
+            if len(raw) > 1024: raise DomainError('Invalid authentication message.')
+            hello = json.loads(raw)
+            token = hello.get('token', '')
+            if hello.get('type') != 'auth' or not isinstance(token, str): raise DomainError('Authentication required.', 401)
+            await asyncio.to_thread(dispatch, token, 'get_cart', {})
+            if not settings.gemini_api_key: raise DomainError('Voice is not configured. Add GEMINI_API_KEY to backend/.env. Shopping still works.', 503)
+            candidate = token_hash(token)
+            if candidate in self.active: raise DomainError('Voice is already active in another tab.', 409)
+            if len(self.active) >= 20: raise DomainError('Voice is busy. Try again shortly.', 429)
+            key = candidate
+            self.active.add(key)
+            self.handles = {k: v for k, v in self.handles.items() if v[1] > time.monotonic()}
+            async with asyncio.timeout(settings.voice_timeout_seconds):
+                await self.bridge(ws, token, key)
+        except WebSocketDisconnect:
+            log.info('Voice browser disconnected')
+        except (DomainError, TimeoutError, ValueError) as exc:
+            message = exc.message if isinstance(exc, DomainError) else 'Voice session ended or received an invalid message. Please reconnect.'
+            log.warning('Voice stopped type=%s', type(exc).__name__)
+            await self.error(ws, message)
+        except Exception as exc:
+            # Provider exception messages may contain credentials or transcripts: log type only.
+            log.warning('Gemini connection failed type=%s', type(exc).__name__)
+            await self.error(ws, 'Voice connection failed. Check the API key, model access and quota, then reconnect.')
+        finally:
+            if key: self.active.discard(key)
+            try: await ws.close()
+            except RuntimeError: pass
+
+    async def error(self, ws, message):
+        try: await ws.send_json({'type': 'error', 'message': message})
+        except (RuntimeError, WebSocketDisconnect): pass
+
+    async def bridge(self, ws, token, key):
+        sdk = client()
+        try:
+            for attempt in range(4):
+                handle = self.handles.get(key, (None, 0))[0]
+                async with sdk.aio.live.connect(model=settings.gemini_model, config=config(handle)) as live:
+                    log.info('Gemini session connected')
+                    await ws.send_json({'type': 'state', 'state': 'listening', 'resumed': bool(handle)})
+                    sender = asyncio.create_task(self.send(ws, live))
+                    receiver = asyncio.create_task(self.receive(ws, live, token, key))
+                    try:
+                        done, _ = await asyncio.wait([sender, receiver], return_when=asyncio.FIRST_COMPLETED)
+                        for task in done: task.result()
+                    finally:
+                        for task in (sender, receiver): task.cancel()
+                        await asyncio.gather(sender, receiver, return_exceptions=True)
+                await ws.send_json({'type': 'state', 'state': 'reconnecting'})
+                await asyncio.sleep(min(2 ** attempt, 4))
+            raise DomainError('Session connection limit reached. Please reconnect.')
+        finally:
+            await sdk.aio.aclose()
+            log.info('Gemini session closed')
+
+    async def send(self, ws, live):
+        while True:
+            event = await ws.receive()
+            if event['type'] == 'websocket.disconnect': raise WebSocketDisconnect()
+            if event.get('bytes') is not None:
+                audio = event['bytes']
+                if not audio or len(audio) > 16384 or len(audio) % 2: raise DomainError('Audio must be 16-bit mono PCM, 16 kHz, in small chunks.')
+                await live.send_realtime_input(audio=types.Blob(data=audio, mime_type='audio/pcm;rate=16000'))
+            else:
+                raw = event.get('text', '')
+                if len(raw) > 4096: raise DomainError('Message too large.')
+                message = json.loads(raw)
+                if message.get('type') == 'text' and isinstance(message.get('text'), str) and 0 < len(message['text']) <= 2000:
+                    await live.send_realtime_input(text=message['text'])
+                elif message.get('type') == 'audio_end':
+                    await live.send_realtime_input(audio_stream_end=True)
+                else: raise DomainError('Unsupported voice message.')
+
+    async def receive(self, ws, live, token, key):
+        while True:  # SDK receive iterator ends at each turn, not at the conversation.
+            async for event in live.receive():
+                if event.session_resumption_update:
+                    update = event.session_resumption_update
+                    if update.resumable and update.new_handle:
+                        self.handles[key] = (update.new_handle, time.monotonic() + 7200)
+                if event.go_away: return
+                content = event.server_content
+                if content:
+                    if content.interrupted: await ws.send_json({'type': 'interrupted'})
+                    for role, transcript in [('user', content.input_transcription), ('assistant', content.output_transcription)]:
+                        if transcript and transcript.text:
+                            await ws.send_json({'type': 'transcript', 'role': role, 'text': transcript.text})
+                            if role == 'user': await ws.send_json({'type': 'state', 'state': 'processing'})
+                    if content.model_turn:
+                        for part in content.model_turn.parts or []:
+                            if part.inline_data and part.inline_data.data:
+                                await ws.send_json({'type': 'audio', 'data': base64.b64encode(part.inline_data.data).decode(), 'sample_rate': 24000})
+                    if content.turn_complete: await ws.send_json({'type': 'turn_complete'})
+                if event.tool_call:
+                    for call in event.tool_call.function_calls:
+                        result = await execute_tool(token, call)
+                        await live.send_tool_response(function_responses=types.FunctionResponse(id=call.id, name=call.name, response=result))
+                        await ws.send_json({'type': 'tool_result', 'name': call.name, **result})

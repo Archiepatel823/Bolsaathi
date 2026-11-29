@@ -1,142 +1,96 @@
 # BolSaathi
 
-BolSaathi is a voice first grocery shopping assistant for India. Users can speak or type in Hindi, English, or natural Hinglish/code switching. The application includes an accessible React storefront, a FastAPI backend, a SQLite development database, optional Wispr transcription, and optional Gemini tool calling.
+A local, voice-first grocery shopping prototype for Hindi, English and Hinglish. React streams microphone audio through FastAPI to **Gemini Live using the official Google GenAI Python SDK**. Gemini calls validated commerce tools; SQLite persists carts, stock, demo orders and returns. There is no Wispr dependency, separate STT/TTS pipeline, payment gateway or real delivery.
 
-> **Demo scope:** The catalogue, basket, order tracking, cancellation, and return requests are simulated. No retailer, delivery service, payment processor, or actual refund is connected. Pending order, cancellation, and return actions require a separate explicit confirmation.
+## Run locally (Windows PowerShell)
 
-## Features
+Prerequisites: Python 3.11+ (verified with 3.13), Node.js 22+ (verified with 24), a microphone, and a Gemini API key with Live model access for voice. Shopping works without an API key.
 
-- Large voice control and live recording state, with a text fallback.
-- Browser audio is resampled and encoded as mono, 16 kHz PCM WAV before it is uploaded.
-- Wispr Flow integration stays on the backend; Hindi and English are provided as transcription languages. Hinglish is handled as mixed conversational text, not a language code.
-- Gemini uses the Google GenAI Interactions API with a constrained set of catalogue, basket, order, and support tools. Tool arguments are validated on the backend. When `GEMINI_API_KEY` is absent, a clearly labelled deterministic demo assistant handles common requests. See Google's [official function calling guide](https://ai.google.dev/gemini-api/docs/function-calling).
-- Backend controlled catalogue prices, stock validation, session basket totals, and demo order creation.
-- Order cancellation and simulated return requests use a pending confirmation in the same browser session.
-- Responsive UI, mobile layout, and browser speech synthesis for assistant replies.
+```powershell
+cd backend
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements.lock.txt
+Copy-Item .env.example .env
+# Edit .env and set GEMINI_API_KEY for voice. Never put it in frontend/.env.
+.venv/Scripts/python -m alembic upgrade head
+.venv/Scripts/python -m app.database.seed
+.venv/Scripts/python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second terminal:
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+Open **http://localhost:5173** or **http://127.0.0.1:5173**, allow microphone access, and choose **Start talking**. Both local origins are allowed by default. Leave `VITE_API_ORIGIN` empty for local development to use Vite's REST/WebSocket proxy. Restart both servers after editing environment settings. Vite fails if port 5173 is occupied instead of silently switching to an unapproved origin. On macOS/Linux use `.venv/bin/python` instead of `.venv/Scripts/python`.
+
+Try “Amul ka aadha litre doodh add kar do”, “Mere cart mein kya hai?”, or “Show me the cheapest atta”. The eight requested seed products use the specified prices, including Amul Milk 500 ml at ₹29. Product size and number of packs are independent.
+
+## Behavior and boundaries
+
+- One continuous native-audio Gemini session per active browser interaction; 16 kHz PCM input, 24 kHz PCM playback, transcripts, interruption handling, bounded queues, session resumption and cleanup.
+- Search, add, update and remove work through either the UI or voice tools. Ambiguous requests are governed by the agent instruction to clarify; real model adherence requires live evaluation.
+- Order/cancellation/return tools **prepare** a five-minute confirmation. Review and press **Confirm / पुष्टि करें**. The backend never lets Gemini self-authorize a consequential action. Spoken confirmation alone is deliberately insufficient in this prototype.
+- Checkout checks stock and prices again, writes historical snapshots and clears the cart atomically. Confirmation retries return the stored result; tool-call IDs and REST `Idempotency-Key` deduplicate retries.
+- Orders start `confirmed`; use **Simulate delivery** to test delivered-order returns. Cancellation restores inventory. Return requests do not process a refund or automatically restock inventory.
+- Guest shopping credentials are saved in browser local storage, hashed in the database, and required for both REST and voice. Clearing browser storage loses access to that guest basket. No accounts or cross-device sign-in are implemented.
+- SQLite and local files persist across restarts. Conversation transcripts stay in browser memory. Gemini resumption handles stay in backend memory for up to two hours; restarting the backend loses voice context, but commerce records remain.
 
 ## Architecture
 
 ```text
-Browser (React/Vite)
-  ├─ Text ─────────────────────────────────────────┐
-  ├─ Mic → PCM WAV → POST /api/transcribe         │
-  │                         └─ Wispr Flow API     │
-  └─ Chat + session ID → FastAPI                   │
-                            ├─ Gemini tool loop   │
-                            ├─ Demo assistant     │
-                            └─ SQLite database   ←┘
+frontend/src/components    Catalogue, cart, orders, confirmation and voice UI
+frontend/src/hooks         WebSocket and microphone lifecycle
+frontend/src/services      REST client and PCM playback
+frontend/public            AudioWorklet PCM capture
+backend/app/api            REST routes and WebSocket entry point
+backend/app/schemas        Strict tool argument schemas
+backend/app/services       Shared commerce transactions and authorization
+backend/app/repositories   Catalogue persistence access
+backend/app/models         Normalized SQLAlchemy 2.x models
+backend/app/database       Engine, seed and Alembic revisions
+backend/app/voice          Official SDK, session bridge, agent instructions/tools
+backend/app/core           Settings, errors and four-file logging
+backend/tests              Commerce, API and mocked Live event tests
+backend/scripts            Opt-in real-audio evaluation harness
+docs                      Architecture, schema, protocol and verification notes
 ```
 
-## Repository layout
+Framework pins are in `backend/requirements.txt`; the verified dependency snapshot is `backend/requirements.lock.txt`. Frontend dependencies are locked by `frontend/package-lock.json`. The SDK version verified here is `google-genai==2.34.0`. The default model is configurable via `GEMINI_MODEL=gemini-3.8-live`, matching the official documentation inspected on 2026-11-29. Account/model availability still requires a real connection.
 
-```text
-backend/app/main.py       FastAPI routes, services, agent tools, and SQLite data access
-backend/.env.example      Backend configuration template
-frontend/src/App.jsx      Storefront, basket, order views, and voice assistant
-frontend/src/api.js       Browser API client and anonymous session ID
-frontend/src/style.css    Responsive accessible visual system
-```
+Official references: [SDK quickstart](https://aistudio.google.com/docs/live-api/get-started-sdk), [audio capabilities](https://aistudio.google.com/docs/live-api/capabilities), [session management](https://aistudio.google.com/docs/live-api/session-management), [Google GenAI Python SDK](https://github.com/googleapis/python-genai).
 
-## Local setup
-
-Prerequisites: Python 3.10+ and Node.js 20+.
-
-### Backend
+## Test and build
 
 ```powershell
 cd backend
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-The SQLite database is created and seeded on first start at `backend/app/bolsaathi.db`. The backend provides interactive API docs at `http://localhost:8000/docs` and health at `http://localhost:8000/api/health`.
-
-### Frontend
-
-In another terminal:
-
-```powershell
-cd frontend
-Copy-Item .env.example .env
-npm install
-npm run dev
-```
-
-Open the Vite URL shown in the terminal (normally `http://localhost:5173`). Microphone access requires localhost or HTTPS. If it is denied or Wispr is not configured, type requests in the assistant box.
-
-## Configuration
-
-Set these values in `backend/.env`. Keep real secrets out of source control.
-
-| Variable | Purpose |
-| --- | --- |
-| `WISPR_API_KEY` | Wispr API bearer credential; leave empty to disable live voice transcription |
-| `WISPR_API_URL` | Wispr endpoint; defaults to `https://platform-api.wisprflow.ai/api/v1/dash/api` |
-| `GEMINI_API_KEY` | Google Gemini API key; absent means the limited demo assistant is used |
-| `GEMINI_MODEL` | Configurable model name; defaults to `gemini-3.8-flash` |
-| `DATABASE_URL` | SQLite path by default, or a PostgreSQL connection URL for managed hosting |
-| `FRONTEND_ORIGIN` | Comma separated exact frontend origins allowed by CORS |
-| `MAX_AUDIO_MB` | Maximum uploaded recording size, defaults to 12 MB |
-
-For a persistent Supabase database, put its PostgreSQL connection or pooler URL in `DATABASE_URL` (keep the database password on the backend only). The backend creates the required tables and seed catalogue on first startup. Local SQLite remains the no-credentials development fallback.
-
-Set `VITE_API_BASE_URL` in `frontend/.env` if the API is not at `http://localhost:8000`.
-
-Wispr and Gemini credentials are optional for local UI and fallback demos. Live transcription and Gemini require credentials and are subject to each provider's availability, quotas, and billing terms. The Gemini fallback covers only common demo commands and is not a substitute for the configured model.
-
-## API overview
-
-- `GET /api/health`
-- `GET /api/products?q=&sort=` and `GET /api/products/{product_id}`
-- `POST /api/transcribe` (multipart `file` WAV and `session_id`)
-- `POST /api/assistant/chat` (`message`, `session_id`)
-- `GET /api/cart?session_id=`, `POST /api/cart/items`, `PATCH/DELETE /api/cart/items/{product_id}`
-- `GET /api/orders?session_id=`, `GET /api/orders/{order_id}`, `POST /api/orders`, `POST /api/orders/{order_id}/cancel`, `POST /api/orders/{order_id}/return`
-- `GET /api/support/requests?session_id=`
-
-Shopping state is scoped to a random browser session ID kept in `sessionStorage`. This is anonymous demo continuity, not user authentication. Clear browser session storage to start a new basket.
-
-## Deployment notes
-
-- Deploy the frontend as a Vercel static Vite app with `frontend` as the root and `VITE_API_BASE_URL` set to the HTTPS API URL.
-- Deploy FastAPI on a Python host (Render, Fly.io, or equivalent), set `FRONTEND_ORIGIN` to the exact HTTPS frontend origin, and set provider secrets in the host's secret manager.
-- Use PostgreSQL (including Supabase PostgreSQL) for hosted, multi-instance deployments. SQLite is intended for local development and single-instance demonstrations; an ephemeral host filesystem loses baskets/orders on restart.
-- Use HTTPS in production. Keep Wispr and Gemini credentials only in backend environment variables. Do not expose the Gemini or Wispr key as a Vite variable.
-- No real retailer, payment, delivery, or refund integrations are present. Configure provider spending limits and review current provider terms before enabling external calls.
-
-## Checks
-
-Backend tests:
-
-```powershell
-cd backend
-python -m pip install -r requirements.txt
-python -m pytest
-```
-
-Frontend production build:
-
-```powershell
-cd frontend
-npm install
+.venv/Scripts/python -m pytest -q
+cd ../frontend
 npm run build
 ```
 
-## Demo script
+With both servers running and Google Chrome installed, run `npx playwright test` from `frontend` for browser workflows, mobile layout, and the microphone/missing-key error path. The tests create disposable guest records in the selected demo database; use a separate `DATABASE_URL` if you want to keep your demonstration data pristine. The microphone test uses Chrome's fake capture device and does not test speech recognition.
 
-1. Start the backend and frontend; open the app on localhost.
-2. In the assistant, type or speak **“Mujhe ek kilo atta chahiye”**. The catalogue includes 1 kg packs and results are added to the basket.
-3. Ask **“Amul ka doodh add kar do”**, then **“Mere cart mein kya hai?”**.
-4. Say **“Place order”**. Review the demo notice and explicitly select **Haan, confirm kijiye**.
-5. Open Orders and show the simulated order ID and status. Try a cancellation request and confirm it in a separate turn.
-6. Repeat a catalogue query in English (for example, **“What is the price of Tata Salt?”**) and Hinglish.
+Actual speech evaluation requires your own recorded WAV fixtures and a configured API key. See [voice verification](docs/voice-verification.md). Mock tests do **not** establish multilingual audio accuracy. This implementation has not been validated with live microphone audio or a credentialed Gemini session in the development environment.
 
-## Known limitations
+Logs rotate into exactly four primary files: `backend/logs/app.log` (INFO and above), `info.log` (INFO only), `debug.log` (DEBUG only), `warn.log` (WARNING and above). Rotation archives are additional files. Missing voice configuration produces a warning; no synthetic warning is emitted just to populate a log. Raw audio, transcripts and bearer credentials are not logged.
 
-- Only an initial grocery catalogue is seeded; it is for demonstrating the workflow, not a live inventory feed.
-- Without provider credentials, speech upload and Gemini are unavailable; text shopping uses the limited demo command parser.
-- The frontend browser speech voice depends on voices installed by the user's browser/OS.
-- The app is a production oriented prototype, not ready to process real commerce: it uses anonymous browser sessions and has no retailer, payment, or delivery integration. Add user authentication, managed database backups, monitoring, and operational rate limits before accepting real users.
+## Troubleshooting
+
+| Problem | Resolution |
+|---|---|
+| Missing database tables | Run Alembic from `backend`; do not reuse the old prototype's database. |
+| Voice unavailable | Set backend `GEMINI_API_KEY`, restart backend, verify model access/quota in Google AI Studio. |
+| Microphone denied | Allow microphone access in browser settings. Use localhost or HTTPS; remote plain HTTP cannot capture audio. |
+| Connection rejected | Match `CORS_ORIGINS` to the exact browser origin. Use the Vite proxy for local setup. |
+| Disconnect/timeout | Reconnect manually. A valid in-memory Gemini handle resumes context; otherwise begin a fresh conversation. Cart data remains saved. |
+| Cart changed during confirmation | Request a fresh order review. No stale proposal is executed. |
+| Return rejected | Only delivered demo orders can be returned, once per order. |
+| Guest credential no longer valid after DB reset | Clear only the `bolsaathi-session` key in browser local storage and reload. |
+
+This is a local prototype, not hardened public hosting. Before exposing it publicly, add edge rate limiting, account authentication, retention policies, TLS, and deployment monitoring. Guest session creation is not rate-limited. PostgreSQL support uses SQLAlchemy's backend-neutral models and conditional stock updates, but has not been integration-tested; install `psycopg` and run migrations/tests before switching.
+
+More: [architecture](docs/architecture.md), [database schema](docs/database-schema.md), [API protocol](docs/api-documentation.md), [configuration/setup](docs/setup-guide.md).

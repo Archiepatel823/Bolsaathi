@@ -1,147 +1,127 @@
-import io
-import wave
-
-import httpx
+from concurrent.futures import ThreadPoolExecutor
 import pytest
-from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+from app.core.exceptions import DomainError
+from app.models.entities import Inventory, Order, Confirmation
+from app.services.commerce import dispatch, create_session
+from app.utils.unit_normalizer import normalize_size
 
 
-@pytest.fixture()
-def app_client(tmp_path, monkeypatch):
-    import app.main as module
-    monkeypatch.setattr(module, "DB_PATH", str(tmp_path / "test.sqlite3"))
-    module.init_db()
-    return module, TestClient(module.app)
+@pytest.mark.parametrize('expression,expected', [('aadha litre',(500,'ml')),('half litre',(500,'ml')),('500 ml',(500,'ml')),('ek litre',(1000,'ml')),('one litre',(1000,'ml')),('quarter kg',(250,'g')),('aadha kilo',(500,'g')),('half kg',(500,'g')),('one kilo',(1000,'g')),('आधा लीटर',(500,'ml'))])
+def test_units(expression,expected): assert normalize_size(expression)==expected
 
 
-def test_catalogue_and_search(app_client):
-    module, client = app_client
-    assert client.get("/api/products?q=atta").status_code == 200
-    products = client.get("/api/products?q=atta").json()["products"]
-    assert any(p["unit"] == "1 kg" for p in products)
-    assert client.get("/api/products/missing").status_code == 404
+def milk(shop): return shop('search_products', {'query':'doodh','size':'aadha litre'})['products'][0]
+def add_milk(shop, quantity=2):
+    p = milk(shop)
+    shop('add_to_cart', {'variant_id':p['variant_id'],'quantity':quantity})
+    return p
+def checkout(shop):
+    proposal = shop('place_order')
+    return shop('confirm_action', {'confirmation_id':proposal['confirmation_id']}, trusted=True)
 
 
-def test_cart_order_needs_confirmation_and_is_session_scoped(app_client):
-    module, client = app_client
-    sid = "session-a-12345678"
-    r = client.post(f"/api/cart/items?session_id={sid}", json={"product_id":"milk_amul","quantity":2})
-    assert r.status_code == 200 and r.json()["total"] == 58
-    assert client.get("/api/cart?session_id=session-b-12345678").json()["items"] == []
-    pending = client.post("/api/assistant/chat", json={"session_id":sid,"message":"Place order"}).json()
-    assert pending["requires_confirmation"] is True
-    assert client.post("/api/orders", json={"session_id":sid}).status_code == 200
-    assert client.get(f"/api/orders?session_id={sid}").json()["orders"]
-    assert client.get(f"/api/cart?session_id={sid}").json()["items"] == []
-    assert client.post("/api/orders", json={"session_id":sid}).status_code == 409
+def test_search_and_variant_matching(shop):
+    assert len(shop('search_products')['products'])==8
+    assert milk(shop)['price']==2900
+    assert milk(shop)['size']=='500 ml'
+    assert shop('search_products', {'query':'atta','cheapest':True})['products'][0]['brand']=='Fortune'
+    assert not shop('search_products', {'query':'milk','size':'1 litre'})['products']
 
 
-def test_cannot_place_without_pending_confirmation(app_client):
-    _, client = app_client
-    assert client.post("/api/orders", json={"session_id":"session-a-12345678"}).status_code == 409
+def test_cart_and_validation(shop):
+    p=add_milk(shop)
+    assert shop('get_cart')['total']==5800
+    shop('update_cart',{'variant_id':p['variant_id'],'quantity':3})
+    assert shop('get_cart')['total']==8700
+    for quantity in [0,-1,100,1.5,'2',True]:
+        with pytest.raises(DomainError): shop('add_to_cart',{'variant_id':p['variant_id'],'quantity':quantity})
+    with pytest.raises(DomainError): shop('add_to_cart',{'variant_id':p['variant_id'],'quantity':49})
+    shop('remove_from_cart',{'variant_id':p['variant_id']})
+    assert not shop('get_cart')['items']
+    with pytest.raises(DomainError): shop('place_order')
 
 
-def test_quantity_and_stock_validation(app_client):
-    _, client = app_client
-    sid="session-a-12345678"
-    assert client.post(f"/api/cart/items?session_id={sid}", json={"product_id":"not-real","quantity":1}).status_code == 404
-    assert client.post(f"/api/cart/items?session_id={sid}", json={"product_id":"milk_amul","quantity":99}).status_code == 409
+def test_confirmation_idempotency_and_cancel(shop):
+    p=add_milk(shop)
+    proposal=shop('place_order')
+    assert not shop('get_order_history')['orders']
+    with pytest.raises(DomainError): shop('confirm_action',{'confirmation_id':proposal['confirmation_id']})
+    args={'confirmation_id':proposal['confirmation_id']}
+    order=shop('confirm_action',args,trusted=True)
+    assert shop('confirm_action',args,trusted=True)==order
+    assert order['total']==5800
+    assert milk(shop)['stock']==48
+    cancel=shop('cancel_order',{'order_id':order['id']})
+    assert shop('track_order',{'order_id':order['id']})['status']=='confirmed'
+    shop('confirm_action',{'confirmation_id':cancel['confirmation_id']},trusted=True)
+    assert milk(shop)['stock']==50
+    with pytest.raises(DomainError): shop('cancel_order',{'order_id':order['id']})
 
 
-def test_hindi_hinglish_and_english_fallback_commands(app_client):
-    _, client = app_client
-    sid="session-languages-123"
-    hindi=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Mujhe ek kilo atta chahiye"}).json()
-    assert hindi["data"]["items"][0]["unit"] == "1 kg"
-    mixed=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Amul ka doodh add kar do"}).json()
-    assert any(i["product_id"] == "milk_amul" for i in mixed["data"]["items"])
-    more=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Ek aur doodh add kar do"}).json()
-    assert more["data"]["item_count"] == 3
-    english=client.post("/api/assistant/chat",json={"session_id":sid,"message":"What is the price of Tata Salt?"}).json()
-    assert "Tata Salt" in english["message"] and english["language"] == "en"
+def test_stale_cart_and_session_isolation(shop):
+    p=add_milk(shop)
+    proposal=shop('place_order')
+    other=create_session(shop.factory)['token']
+    with pytest.raises(DomainError): dispatch(other,'confirm_action',{'confirmation_id':proposal['confirmation_id']},factory=shop.factory,trusted=True)
+    shop('add_to_cart',{'variant_id':p['variant_id'],'quantity':1})
+    with pytest.raises(DomainError): shop('confirm_action',{'confirmation_id':proposal['confirmation_id']},trusted=True)
+    assert not shop('get_order_history')['orders']
 
 
-def test_order_cancellation_requires_a_separate_confirmation(app_client):
-    _, client = app_client
-    sid="session-c-12345678"
-    client.post(f"/api/cart/items?session_id={sid}", json={"product_id":"milk_amul","quantity":1})
-    client.post("/api/assistant/chat", json={"session_id":sid,"message":"Place order"})
-    order=client.post("/api/orders",json={"session_id":sid}).json()
-    assert client.post(f"/api/orders/{order['id']}/cancel",json={"session_id":sid}).status_code == 409
-    ask=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Cancel my order"}).json()
-    assert ask["requires_confirmation"] is True
-    done=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Haan, confirm"}).json()
-    assert "cancel" in done["message"].lower()
-    assert client.get("/api/products/milk_amul").json()["stock"] == 80
+def test_return_workflow(shop):
+    add_milk(shop); order=checkout(shop)
+    args={'order_id':order['id'],'reason':'Damaged package'}
+    with pytest.raises(DomainError): shop('request_return',args)
+    shop('simulate_delivery',{'order_id':order['id']},trusted=True)
+    proposal=shop('request_return',args)
+    result=shop('confirm_action',{'confirmation_id':proposal['confirmation_id']},trusted=True)
+    assert result['status']=='requested' and result['actual_refund'] is False
+    assert shop('get_return_status',{'order_id':order['id']})==result
+    with pytest.raises(DomainError): shop('request_return',args)
 
 
-def test_update_remove_cart_and_total(app_client):
-    _, client=app_client
-    sid="session-cart-12345678"
-    client.post(f"/api/cart/items?session_id={sid}",json={"product_id":"milk_amul","quantity":1})
-    result=client.patch(f"/api/cart/items/milk_amul?session_id={sid}",json={"quantity":3}).json()
-    assert result["total"] == 87
-    assert client.delete(f"/api/cart/items/milk_amul?session_id={sid}").json()["items"] == []
+def test_replayed_tools_and_concurrent_confirm(shop):
+    p=milk(shop); args={'variant_id':p['variant_id'],'quantity':1}
+    assert shop('add_to_cart',args,'call-1')==shop('add_to_cart',args,'call-1')
+    assert shop('get_cart')['items'][0]['quantity']==1
+    with pytest.raises(DomainError): shop('add_to_cart',{**args,'quantity':2},'call-1')
+    proposal=shop('place_order')
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _:shop('confirm_action',{'confirmation_id':proposal['confirmation_id']},trusted=True),range(2)))
+    assert results[0]==results[1]
+    assert len(shop('get_order_history')['orders'])==1
 
 
-def test_return_request_requires_confirmation_and_is_simulated(app_client):
-    _, client=app_client
-    sid="session-return-123456"
-    client.post(f"/api/cart/items?session_id={sid}",json={"product_id":"milk_amul","quantity":1})
-    client.post("/api/assistant/chat",json={"session_id":sid,"message":"Place order"})
-    client.post("/api/orders",json={"session_id":sid})
-    reason_prompt=client.post("/api/assistant/chat",json={"session_id":sid,"message":"I want a refund"}).json()
-    assert "reason" in reason_prompt["message"].lower()
-    pending=client.post("/api/assistant/chat",json={"session_id":sid,"message":"The milk was expired"}).json()
-    assert pending["requires_confirmation"] is True
-    done=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Yes, confirm"}).json()
-    assert "simulated" in done["message"]
-    requests=client.get(f"/api/support/requests?session_id={sid}").json()["requests"]
-    assert len(requests) == 1
-    status=client.post("/api/assistant/chat",json={"session_id":sid,"message":"What is my refund status?"}).json()
-    assert status["data"]["actual_refund"] is False
+def test_persistence_and_snapshot(shop):
+    p=add_milk(shop); order=checkout(shop)
+    shop.engine.dispose()
+    assert shop('track_order',{'order_id':order['id']})==order
+    with shop.factory.begin() as db:
+        from app.models.entities import Product, Variant
+        db.get(Product,p['id']).name='Changed name'
+        db.get(Variant,p['variant_id']).price=9999
+    assert shop('track_order',{'order_id':order['id']})['items'][0]['name']=='Amul Milk'
+    assert shop('track_order',{'order_id':order['id']})['total']==5800
 
 
-def test_gemini_tool_loop_uses_backend_and_validates_tool_args(app_client, monkeypatch):
-    import google.genai
-    module, client=app_client
-    sid="session-gemini-12345"
-
-    class Step:
-        type="function_call"; name="add_to_cart"; id="call-1"; arguments={"product_id":"milk_amul","quantity":1}
-        def model_dump(self):return {"type":self.type,"name":self.name,"id":self.id,"arguments":self.arguments}
-    class Interaction:
-        def __init__(self, steps, output_text=""):self.steps=steps;self.output_text=output_text
-    class Interactions:
-        calls=0
-        def create(self, **kwargs):
-            self.calls+=1
-            assert kwargs["store"] is False and kwargs["tools"][0]["type"] == "function"
-            return Interaction([Step()]) if self.calls == 1 else Interaction([],"Added Amul milk to your basket.")
-    fake=type("FakeClient",(),{"__init__":lambda self,**kwargs:setattr(self,"interactions",Interactions())})
-    monkeypatch.setattr(google.genai,"Client",fake)
-    monkeypatch.setenv("GEMINI_API_KEY","test-key")
-    result=client.post("/api/assistant/chat",json={"session_id":sid,"message":"Add one Amul milk"}).json()
-    assert result["provider"] == "gemini" and result["actions"] == [{"type":"cart_updated"}]
-    assert client.get(f"/api/cart?session_id={sid}").json()["item_count"] == 1
+def test_transaction_rolls_back_insufficient_stock(shop):
+    p=add_milk(shop)
+    with shop.factory.begin() as db:
+        db.execute(update(Inventory).where(Inventory.variant_id==p['variant_id']).values(available_quantity=1))
+    proposal=shop('place_order')
+    with pytest.raises(DomainError): shop('confirm_action',{'confirmation_id':proposal['confirmation_id']},trusted=True)
+    assert shop('get_cart')['items'][0]['quantity']==2
+    assert not shop('get_order_history')['orders']
 
 
-def test_wispr_transcription_contract_is_mocked_and_wav_validated(app_client, monkeypatch):
-    module, client=app_client
-    monkeypatch.setenv("WISPR_API_KEY","test-key")
-    audio=io.BytesIO()
-    with wave.open(audio,"wb") as wav:
-        wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(16000);wav.writeframes(b"\0\0"*320)
-    captured={}
-    real_async_client=httpx.AsyncClient
-    def handler(request):
-        import json
-        captured["payload"]=json.loads(request.content)
-        captured["authorization"]=request.headers.get("authorization")
-        return httpx.Response(200,json={"text":"मुझे आटा चाहिए","language":"hi"})
-    monkeypatch.setattr(module.httpx,"AsyncClient",lambda *args,**kwargs:real_async_client(transport=httpx.MockTransport(handler),**kwargs))
-    response=client.post("/api/transcribe",data={"session_id":"session-wispr-123"},files={"file":("audio.wav",audio.getvalue(),"audio/wav")})
-    assert response.status_code == 200 and response.json()["language"] == "hi"
-    assert captured["authorization"] == "Bearer test-key"
-    assert captured["payload"]["language"] == ["hi","en"]
-    assert client.post("/api/transcribe",data={"session_id":"s"},files={"file":("bad.wav",b"not wav","audio/wav")}).status_code == 415
+def test_errors_and_expiry(shop):
+    from datetime import timedelta
+    from app.models.entities import now
+    with pytest.raises(DomainError): shop('get_product_details',{'product_id':'missing'})
+    with pytest.raises(DomainError): shop('track_order',{'order_id':'missing'})
+    with pytest.raises(DomainError): shop('get_cart',{'sql':'DELETE'})
+    with pytest.raises(DomainError): normalize_size('do aadha litre')
+    add_milk(shop); proposal=shop('place_order')
+    with shop.factory.begin() as db: db.get(Confirmation,proposal['confirmation_id']).expires_at=now()-timedelta(seconds=1)
+    with pytest.raises(DomainError): shop('confirm_action',{'confirmation_id':proposal['confirmation_id']},trusted=True)

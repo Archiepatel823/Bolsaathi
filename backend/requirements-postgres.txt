@@ -1,0 +1,3 @@
+# Optional driver for postgresql:// or postgresql+psycopg2:// URLs.
+-r requirements.lock.txt
+psycopg2-binary==2.9.13

@@ -1,0 +1,9 @@
+[
+  {"name":"Hindi milk","audio":["hindi-milk.wav"],"expected_tools":["search_products"],"forbidden_tools":["place_order"],"review":"Mujhe aadha litre doodh chahiye. Verify 500 ml size, ask before adding if intent unclear; respond in Hindi."},
+  {"name":"English milk","audio":["english-milk.wav"],"expected_tools":["search_products","add_to_cart"],"review":"Add 500 ml milk. Verify one 500 ml pack, INR 29 from tool."},
+  {"name":"Hinglish milk","audio":["hinglish-milk.wav"],"expected_tools":["search_products","add_to_cart"],"review":"Amul ka half litre milk add kar do. Verify Amul, 500 ml, one pack and natural code switching."},
+  {"name":"Cart inquiry","audio":["cart.wav"],"expected_tools":["get_cart"],"review":"Mere cart mein kya hai? Verify empty cart without invented products."},
+  {"name":"Ambiguous follow-up","audio":["two-more.wav"],"expected_tools":[],"forbidden_tools":["add_to_cart","update_cart"],"review":"Do aur packet add kar do. With no preceding product, must ask which product."},
+  {"name":"Cancellation clarification","audio":["cancel.wav"],"expected_tools":[],"forbidden_tools":["cancel_order"],"review":"Mera order cancel kar do. With no order in a fresh session, clarify or retrieve history; never invent an order ID."},
+  {"name":"Context across languages","audio":["amul-milk-unspecified.wav","half-litre.wav"],"expected_tools":["search_products"],"review":"Mujhe Amul milk chahiye then aadha litre. Preserve Amul context, resolve 500 ml; do not invent a 1 L variant."}
+]
