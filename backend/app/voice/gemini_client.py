@@ -11,7 +11,7 @@ def client():
 
 def config(handle=None, language='auto'):
     return types.LiveConnectConfig(
-        response_modalities=['AUDIO'], system_instruction=instructions(language),
+        response_modalities=[types.Modality.AUDIO], system_instruction=instructions(language),
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
         tools=[types.Tool(function_declarations=declarations())],

@@ -10,10 +10,14 @@ from app.voice import tools
 
 def test_sdk_configuration():
     conf=config()
-    assert len(conf.tools[0].function_declarations)==27
+    assert conf.tools is not None
+    assert conf.tools
+    declarations=conf.tools[0].function_declarations
+    assert declarations is not None
+    assert len(declarations)==27
     assert conf.input_audio_transcription is not None
     assert conf.output_audio_transcription is not None
-    assert not any(t.name=='confirm_action' for t in conf.tools[0].function_declarations)
+    assert not any(t.name=='confirm_action' for t in declarations)
 
 
 @pytest.mark.parametrize('utterance,args', [
