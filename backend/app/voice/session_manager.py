@@ -3,6 +3,8 @@ import base64
 import json
 import logging
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from google.genai.errors import APIError
 from google.genai import types
 from fastapi import WebSocket, WebSocketDisconnect
 from app.core.config import settings
@@ -13,6 +15,21 @@ from app.voice.tools import execute_tool
 from app.voice.consent import VoiceConsent
 
 log = logging.getLogger('bolsaathi')
+
+
+def provider_failure(exc):
+    # Classify internally, but never expose raw provider messages or credentials.
+    detail = str(exc).lower()
+    code = getattr(exc, 'code', None)
+    if code == 429 or 'quota' in detail or 'resource_exhausted' in detail:
+        return 'Gemini voice quota or rate limit reached. Check your Gemini project quota and try again later.'
+    if code in (401, 403) or 'api key not valid' in detail:
+        return 'Gemini rejected authentication or access. Check the configured key and its project permissions.'
+    if code == 404 or 'model not found' in detail:
+        return 'The configured Gemini voice model is unavailable to this project. Check GEMINI_MODEL and model access.'
+    if code in (500, 503, 1011, 1013):
+        return 'Gemini voice is temporarily unavailable. Please reconnect shortly.'
+    return 'Gemini could not open or continue the voice session. Please reconnect; your cart is saved.'
 
 
 class VoiceManager:
@@ -53,6 +70,9 @@ class VoiceManager:
             message = exc.message if isinstance(exc, DomainError) else 'Voice session ended or received an invalid message. Please reconnect.'
             log.warning('Voice stopped type=%s', type(exc).__name__)
             await self.error(ws, message)
+        except APIError as exc:
+            log.warning('Gemini API failure code=%s', exc.code)
+            await self.error(ws, provider_failure(exc))
         except Exception as exc:
             # Provider exception messages may contain credentials or transcripts: log type only.
             log.warning('Gemini connection failed type=%s', type(exc).__name__)
@@ -66,6 +86,22 @@ class VoiceManager:
         try: await ws.send_json({'type': 'error', 'message': message})
         except (RuntimeError, WebSocketDisconnect): pass
 
+    @asynccontextmanager
+    async def connect(self, sdk, key, language):
+        handle = self.handles.get(key, (None, 0))[0]
+        async with AsyncExitStack() as stack:
+            try:
+                live = await stack.enter_async_context(sdk.aio.live.connect(model=settings.gemini_model, config=config(handle, language)))
+            except APIError as exc:
+                if not handle or exc.code not in (400, 404, 1008):
+                    raise
+                # A rejected resumption token must not trap every subsequent reconnect.
+                self.handles.pop(key, None)
+                log.info('Saved voice session rejected; opening a fresh session code=%s', exc.code)
+                live = await stack.enter_async_context(sdk.aio.live.connect(model=settings.gemini_model, config=config(None, language)))
+                handle = None
+            yield live, bool(handle)
+
     async def bridge(self, ws, token, key):
         sdk = client()
         consent = VoiceConsent()
@@ -73,9 +109,9 @@ class VoiceManager:
             for attempt in range(4):
                 handle = self.handles.get(key, (None, 0))[0]
                 preference = await asyncio.to_thread(dispatch, token, 'get_language_preference', {})
-                async with sdk.aio.live.connect(model=settings.gemini_model, config=config(handle, preference['language'])) as live:
+                async with self.connect(sdk, key, preference['language']) as (live, resumed):
                     log.info('Gemini session connected')
-                    await ws.send_json({'type': 'state', 'state': 'listening', 'resumed': bool(handle)})
+                    await ws.send_json({'type': 'state', 'state': 'listening', 'resumed': resumed})
                     sender = asyncio.create_task(self.send(ws, live, consent))
                     receiver = asyncio.create_task(self.receive(ws, live, token, key, consent))
                     try:

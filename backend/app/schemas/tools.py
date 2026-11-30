@@ -46,8 +46,11 @@ class CouponChoice(Empty):
     code: str = Field(min_length=1, max_length=30, description='Coupon code, auto for best eligible discount, or none. Ask the user first.')
 
 
+LanguageLiteral = Literal.__getitem__(tuple(LANGUAGES))
+
+
 class LanguageChoice(Empty):
-    language: Literal[*LANGUAGES]
+    language: LanguageLiteral  # pyright: ignore[reportInvalidTypeForm]
     user_requested_change: bool = Field(default=False, description='True only for an explicit user language request or a clear substantial utterance switching language, never for a brand name or short confirmation.')
 
 
