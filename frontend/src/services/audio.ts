@@ -1,4 +1,6 @@
 export class AudioSession {
+  private static readonly maxQueuedSeconds = 90;
+  private static readonly playbackRate = 1.08;
   context = new AudioContext({sampleRate: 16000});
   stream?: MediaStream;
   capture?: AudioWorkletNode;
@@ -25,9 +27,10 @@ export class AudioSession {
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
     const node = this.context.createBufferSource(); node.buffer = buffer; node.connect(this.context.destination);
+    node.playbackRate.value = AudioSession.playbackRate;
     this.next = Math.max(this.next, this.context.currentTime);
-    if (this.next - this.context.currentTime > 30) throw new Error('Audio playback fell behind. Please reconnect.');
-    node.start(this.next); this.next += buffer.duration; this.playing.add(node);
+    if (this.next - this.context.currentTime > AudioSession.maxQueuedSeconds) throw new Error('Audio playback is too far behind. Please interrupt and try again.');
+    node.start(this.next); this.next += buffer.duration / AudioSession.playbackRate; this.playing.add(node);
     node.onended = () => { this.playing.delete(node); if (!this.playing.size) this.onIdle?.(); };
   }
   interrupt() { this.playing.forEach(node => { node.onended = null; node.stop(); }); this.playing.clear(); this.next = 0; }

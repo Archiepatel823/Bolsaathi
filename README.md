@@ -24,7 +24,7 @@ With your backend virtual environment active, run `python -m alembic upgrade hea
 
 ## Language and comparisons
 
-Choose **Conversation language** before starting voice, or leave automatic detection on. Gujarati, Marathi and other Indian language choices persist across reconnects; brand names and short borrowed words should not change the response language. Ask explicitly to change languages during a call. The prompt applies the selected language to prices, checkout summaries and error explanations too.
+Choose **Conversation language** before starting voice, or leave automatic detection on. Automatic detection follows the language of each substantial user utterance, including switches during a call. Gujarati, Marathi and other Indian language choices persist across reconnects; brand names and short borrowed words do not change the response language. The prompt applies the current response language to prices, checkout summaries and error explanations too.
 
 Google's [Live language documentation](https://ai.google.dev/gemini-api/docs/live-guide) lists languages including Gujarati and Marathi. Regional options such as Nimadi are best effort; this project does not guarantee fluent speech recognition or generation for every dialect. The assistant is instructed to ask before using an alternative. Live audio quality still needs testing with the chosen model and actual speakers.
 
