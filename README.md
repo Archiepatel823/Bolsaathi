@@ -14,6 +14,10 @@ Open **http://localhost:3000**. No `.env` file or secret is required. The actual
 
 Optional: copy root `.env.example` to root `.env` and add `GEMINI_API_KEY` to enable live voice. `APP_PORT` changes the exposed port (default 3000). Recreate services after changing these values. `docker compose down` stops the app while retaining demo data. Avoid deleting the volume unless you want to erase that Docker demo's orders and reviews.
 
+## Deploy on Vercel
+
+This app deploys as separate frontend and backend Vercel projects and can use your Supabase PostgreSQL database. Follow the [Vercel deployment guide](docs/vercel-deployment.md) for project setup, environment variables, database initialization and verification.
+
 ## Updating an existing local/Supabase setup
 
 With your backend virtual environment active, run `python -m alembic upgrade head` in `backend`, then restart the backend and frontend. Revision `0003` adds a nullable delivery-confirmation timestamp without dropping your tables. Saved names and addresses are retained, but each new order asks whether to reuse or change them. Docker applies this migration automatically to its own database.
