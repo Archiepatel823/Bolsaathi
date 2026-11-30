@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!requirements.lock.txt
+!alembic.ini
+!app/
+!app/**
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.db
+**/*.db-*
+**/*.log*
+.pytest_cache
+.venv
+.venv313
+logs
+tests

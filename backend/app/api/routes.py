@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 from app.core.exceptions import DomainError
-from app.schemas.tools import Quantity, Empty, ReturnRequest, Confirm
+from app.schemas.tools import Quantity, Empty, ReturnRequest, Confirm, DeliveryDetails, CouponChoice, ReviewInput, Complaint, ResolveTicket
 from app.services.commerce import create_session, dispatch
 
 router = APIRouter(prefix='/api/v1')
@@ -95,3 +95,65 @@ def deliver(order_id: str, token=Depends(credential), key=Depends(request_key)):
 @router.post('/confirmations')
 def confirm(body: Confirm, token=Depends(credential)):
     return run(token, 'confirm_action', body.model_dump(), trusted=True)
+
+
+@router.get('/checkout')
+def checkout(token=Depends(credential)): return run(token, 'get_checkout_summary')
+
+
+@router.put('/checkout/delivery')
+def delivery_details(body: DeliveryDetails, token=Depends(credential)):
+    return run(token, 'set_delivery_details', body.model_dump())
+
+
+@router.get('/checkout/coupons')
+def coupons(token=Depends(credential)): return run(token, 'get_eligible_coupons')
+
+
+@router.put('/checkout/coupon')
+def coupon(body: CouponChoice, token=Depends(credential)):
+    return run(token, 'apply_coupon', body.model_dump())
+
+
+@router.get('/products/{product_id}/reviews')
+def reviews(product_id: str, token=Depends(credential)):
+    return run(token, 'get_product_reviews', {'product_id': product_id})
+
+
+class Rating(Empty):
+    stars: int = Field(ge=1, le=5)
+    comment: str = Field(default='', max_length=1000)
+
+
+@router.put('/products/{product_id}/reviews')
+def review(product_id: str, body: Rating, token=Depends(credential)):
+    return run(token, 'submit_review', {'product_id': product_id, **body.model_dump()})
+
+
+@router.post('/orders/{order_id}/advance-stage')
+def advance(order_id: str, token=Depends(credential), key=Depends(request_key)):
+    return run(token, 'advance_order_stage', {'order_id': order_id}, key, trusted=True)
+
+
+@router.get('/support/tickets')
+def tickets(token=Depends(credential)): return run(token, 'get_support_tickets')
+
+
+@router.post('/support/tickets', status_code=201)
+def file_ticket(body: Complaint, token=Depends(credential), key=Depends(request_key)):
+    return run(token, 'file_complaint', body.model_dump(), key)
+
+
+@router.get('/support/tickets/{ticket_id}')
+def ticket(ticket_id: str, token=Depends(credential)):
+    return run(token, 'get_complaint_status', {'ticket_id': ticket_id})
+
+
+class Resolution(Empty):
+    status: str = Field(pattern='^(investigating|resolved)$')
+    resolution: str = Field(default='', max_length=2000)
+
+
+@router.patch('/support/tickets/{ticket_id}')
+def resolve(ticket_id: str, body: Resolution, token=Depends(credential), key=Depends(request_key)):
+    return run(token, 'resolve_complaint', {'ticket_id': ticket_id, **body.model_dump()}, key, trusted=True)

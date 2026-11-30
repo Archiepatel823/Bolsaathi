@@ -1,12 +1,12 @@
 import { Mic, Square, Send, AudioLines } from 'lucide-react';
 import { useState } from 'react';
 import { useVoice } from '../hooks/useVoice';
-import type { Confirmation } from '../types';
-export function VoiceAssistant({refresh,confirm}:{refresh:()=>void;confirm:(c:Confirmation)=>void}) {
-  const voice = useVoice(refresh,confirm), [text,setText] = useState('');
+export function VoiceAssistant({result}:{result:(data:any,name:string)=>void}) {
+  const voice = useVoice(result), [text,setText] = useState('');
   const connected = !['disconnected','connecting'].includes(voice.state);
   return <section className="voice-panel" aria-labelledby="voice-title"><div className="voice-heading"><span className="assistant-icon"><AudioLines/></span><div><h2 id="voice-title">Your shopping saathi</h2><p>आप बोलिए, हम साथ हैं।</p></div></div>
-    <div className={`voice-orb ${connected?'active':''}`}><Mic size={34}/></div><h3>{voice.state==='disconnected'?'A familiar voice. A helping hand.':voice.state.charAt(0).toUpperCase()+voice.state.slice(1)+'…'}</h3><p className="voice-description">Speak naturally in Hindi, English or a little of both.</p>
+    <div className={`voice-orb ${connected?'active':''}`}><Mic size={34}/></div><h3>{voice.state==='disconnected'?'A familiar voice. A helping hand.':voice.state.charAt(0).toUpperCase()+voice.state.slice(1)+'…'}</h3><p className="voice-description">Choose your language and speak naturally.</p>
+    <label>Conversation language <select aria-label="Conversation language" value={voice.language} disabled={voice.state!=='disconnected'} onChange={e=>voice.setLanguage(e.target.value)}>{['auto','Hindi','English','Hinglish','Gujarati','Marathi','Nimadi','Assamese','Bengali','Bodo','Dogri','Kannada','Kashmiri','Konkani','Maithili','Malayalam','Manipuri','Nepali','Odia','Punjabi','Sanskrit','Santali','Sindhi','Tamil','Telugu','Urdu','Bhojpuri','Rajasthani'].map(l=><option key={l} value={l}>{l==='auto'?'Detect my language':l}</option>)}</select></label><p className="muted">Regional dialect support varies. Your assistant should ask before using another language.</p>
     <button className="voice-button" onClick={voice.state==='disconnected'?voice.start:voice.stop}>{voice.state==='disconnected'?<Mic size={20}/>:<Square size={18}/>} {voice.state==='disconnected'?'Start talking':'End conversation'}</button>
     <p className="voice-example">Try “Amul ka aadha litre doodh add kar do”</p><div className="connection" role="status"><span className={connected?'online':''}/>{voice.state==='disconnected'?'Microphone off':voice.state==='connecting'?'Connecting to Gemini Live':'Gemini Live · continuous conversation'}</div>
     {voice.error && <p className="voice-error" role="alert">{voice.error}</p>}

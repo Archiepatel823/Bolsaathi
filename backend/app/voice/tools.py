@@ -12,9 +12,15 @@ def declarations():
     return [types.FunctionDeclaration(name=name, description=(f'Prepare user confirmation for {name}; does not execute.' if name in {'place_order', 'cancel_order', 'request_return'} else name.replace('_', ' ')), parameters_json_schema=schema.model_json_schema()) for name, schema in SCHEMAS.items()]
 
 
-async def execute_tool(token, call):
+async def execute_tool(token, call, consent=None):
     try:
-        result = await asyncio.to_thread(dispatch, token, call.name, call.args or {}, call.id)
+        if call.name == 'confirm_order':
+            if not consent or not consent.authorized((call.args or {}).get('confirmation_id')):
+                raise DomainError('Read the final summary first, then ask the user to say exactly confirm order, order confirm kar do, or use the Confirm button.', 409)
+            result = await asyncio.to_thread(dispatch, token, call.name, call.args or {}, call.id, trusted=True)
+            consent.consume()
+        else:
+            result = await asyncio.to_thread(dispatch, token, call.name, call.args or {}, call.id)
         return {'ok': True, 'data': result}
     except DomainError as exc:
         log.warning('Tool rejected operation=%s status=%s', call.name, exc.status)

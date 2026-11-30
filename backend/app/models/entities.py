@@ -98,6 +98,12 @@ class Order(Identity, Times, Base):
     status: Mapped[str] = mapped_column(default='confirmed')
     subtotal: Mapped[int]
     total_amount: Mapped[int]
+    billing_name: Mapped[str] = mapped_column(default='')
+    delivery_address: Mapped[str] = mapped_column(default='')
+    payment_method: Mapped[str] = mapped_column(default='cash_on_delivery')
+    shipping_amount: Mapped[int] = mapped_column(default=0)
+    discount_amount: Mapped[int] = mapped_column(default=0)
+    coupon_code: Mapped[str | None]
     items: Mapped[list['OrderItem']] = relationship()
 
 
@@ -135,3 +141,42 @@ class ToolReceipt(Identity, Base):
     fingerprint: Mapped[str]
     result: Mapped[dict] = mapped_column(JSON)
     __table_args__ = (UniqueConstraint('session_id', 'call_id'),)
+
+
+class CheckoutDraft(Identity, Times, Base):
+    __tablename__ = 'checkout_drafts'
+    session_id: Mapped[str] = mapped_column(ForeignKey('shopping_sessions.id'), unique=True)
+    billing_name: Mapped[str] = mapped_column(default='')
+    delivery_address: Mapped[str] = mapped_column(default='')
+    coupon_choice: Mapped[str | None]
+    delivery_confirmed_at: Mapped[datetime | None]
+
+
+class Review(Identity, Times, Base):
+    __tablename__ = 'reviews'
+    product_id: Mapped[str] = mapped_column(ForeignKey('products.id'), index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey('shopping_sessions.id'))
+    seed_key: Mapped[str | None] = mapped_column(unique=True)
+    stars: Mapped[int]
+    comment: Mapped[str] = mapped_column(default='')
+    is_demo: Mapped[bool] = mapped_column(default=False)
+    __table_args__ = (UniqueConstraint('product_id', 'session_id'), CheckConstraint('stars BETWEEN 1 AND 5'))
+
+
+class OrderEvent(Identity, Base):
+    __tablename__ = 'order_events'
+    order_id: Mapped[str] = mapped_column(ForeignKey('orders.id'), index=True)
+    stage: Mapped[str]
+    description: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class SupportTicket(Identity, Times, Base):
+    __tablename__ = 'support_tickets'
+    session_id: Mapped[str] = mapped_column(ForeignKey('shopping_sessions.id'), index=True)
+    order_id: Mapped[str | None] = mapped_column(ForeignKey('orders.id'))
+    reference: Mapped[str] = mapped_column(unique=True, default=lambda: 'HELP-' + uid()[:8].upper())
+    category: Mapped[str]
+    description: Mapped[str]
+    status: Mapped[str] = mapped_column(default='open')
+    resolution: Mapped[str] = mapped_column(default='')

@@ -1,3 +1,4 @@
+import { readApiResponse } from './response';
 export const origin = (import.meta.env.VITE_API_ORIGIN || '').trim().replace(/\/+$/, '');
 async function request(path: string, options?: RequestInit): Promise<Response> {
   try {
@@ -14,15 +15,14 @@ export async function session(): Promise<string> {
   const existing = localStorage.getItem('bolsaathi-session');
   if (existing) return existing;
   if (!initializing) initializing = request('/sessions', {method:'POST'}).then(async r => {
-    if (!r.ok) throw new Error('Cannot connect to the shopping service. Check that the backend is running.');
-    const {data} = await r.json(); localStorage.setItem('bolsaathi-session', data.token); return data.token as string;
+    const data = await readApiResponse<{token: string}>(r);
+    if (!data || typeof data.token !== 'string' || !data.token) throw new Error('The backend returned an invalid shopping session. Please retry.');
+    localStorage.setItem('bolsaathi-session', data.token); return data.token;
   }).finally(() => { initializing = null; });
   return initializing;
 }
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const token = await session();
   const response = await request(path, {method, headers: {'Content-Type':'application/json', Authorization:`Bearer ${token}`, ...(method !== 'GET' ? {'Idempotency-Key': crypto.randomUUID()} : {})}, body:body === undefined ? undefined : JSON.stringify(body)});
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error?.message || 'The request could not be completed.');
-  return result.data;
+  return readApiResponse<T>(response);
 }

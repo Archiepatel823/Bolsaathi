@@ -1,6 +1,9 @@
-export interface Product { id: string; variant_id: string; name: string; brand: string; description: string; size: string; price: number; stock: number; }
+export interface Product { id: string; variant_id: string; name: string; brand: string; description: string; size: string; price: number; stock: number; aliases: string; rating: {average:number;count:number;demo_count:number}; }
 export interface CartItem extends Product { item_id: string; quantity: number }
 export interface Cart { items: CartItem[]; total: number }
-export interface Order { id: string; order_number: string; status: string; total: number; created_at: string; items: {name:string;size:string;quantity:number;price:number}[] }
-export interface Confirmation { confirmation_required: true; confirmation_id: string; action: string; summary: {items?: CartItem[]; total?:number; order_number?:string;reason?:string}; message: string }
+export interface Order { id: string; order_number: string; status: string; total: number; created_at: string; items: {name:string;size:string;quantity:number;price:number}[]; billing_name:string;delivery_address:string;payment_method:string;subtotal:number;shipping:number;discount:number;coupon_code:string|null;timeline:{current_description:string;next_stage:string|null;stages:{key:string;label:string;description:string;completed:boolean}[];events:{stage:string;description:string;at:string}[]}; }
+export interface Coupon {code:string;description:string;savings:number}
+export interface Quote {delivery_confirmation_required:boolean;saved_delivery_present:boolean;items:(CartItem & {line_total:number})[];subtotal:number;shipping:number;extra_charges:number;discount:number;total:number;billing_name:string;delivery_address:string;coupon_choice:string|null;coupon_code:string|null;eligible_coupons:Coupon[];best_code:string|null;ready:boolean;missing_fields:string[];payment_message:string}
+export interface Confirmation { confirmation_required: true; confirmation_id: string; action: string; summary: Partial<Quote> & {order_number?:string;reason?:string}; message: string }
+export interface Ticket {id:string;reference:string;order_id:string|null;category:string;description:string;status:string;resolution:string;created_at:string}
 export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(paise / 100);

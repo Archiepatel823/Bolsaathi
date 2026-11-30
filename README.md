@@ -1,6 +1,30 @@
 # BolSaathi
 
-A local, voice-first grocery shopping prototype for Hindi, English and Hinglish. React streams microphone audio through FastAPI to **Gemini Live using the official Google GenAI Python SDK**. Gemini calls validated commerce tools; SQLite persists carts, stock, demo orders and returns. There is no Wispr dependency, separate STT/TTS pipeline, payment gateway or real delivery.
+A local, voice-first grocery shopping prototype with an Indian-language selector and persistent conversation language. React streams microphone audio through FastAPI to **Gemini Live using the official Google GenAI Python SDK**. Gemini calls validated commerce tools; SQLite persists carts, stock, demo orders and returns. There is no Wispr dependency, separate STT/TTS pipeline, payment gateway or real delivery.
+
+## One-command Docker demo
+
+Install and start Docker Desktop with Linux containers and Docker Compose, then run from the repository root:
+
+```powershell
+docker compose up --build
+```
+
+Open **http://localhost:3000**. No `.env` file or secret is required. The actual shopping screen, catalogue, cart, checkout, reviews, tracking and support work without a key. Voice shows a clear missing-key message. The backend automatically migrates and seeds a separate SQLite database in the `shopping-data` volume; it does not use your Supabase database or copy your local `.env` into an image. Nginx serves the built React app and proxies REST and WebSocket traffic to the backend after its health check passes.
+
+Optional: copy root `.env.example` to root `.env` and add `GEMINI_API_KEY` to enable live voice. `APP_PORT` changes the exposed port (default 3000). Recreate services after changing these values. `docker compose down` stops the app while retaining demo data. Avoid deleting the volume unless you want to erase that Docker demo's orders and reviews.
+
+## Updating an existing local/Supabase setup
+
+With your backend virtual environment active, run `python -m alembic upgrade head` in `backend`, then restart the backend and frontend. Revision `0003` adds a nullable delivery-confirmation timestamp without dropping your tables. Saved names and addresses are retained, but each new order asks whether to reuse or change them. Docker applies this migration automatically to its own database.
+
+## Language and comparisons
+
+Choose **Conversation language** before starting voice, or leave automatic detection on. Gujarati, Marathi and other Indian language choices persist across reconnects; brand names and short borrowed words should not change the response language. Ask explicitly to change languages during a call. The prompt applies the selected language to prices, checkout summaries and error explanations too.
+
+Google's [Live language documentation](https://ai.google.dev/gemini-api/docs/live-guide) lists languages including Gujarati and Marathi. Regional options such as Nimadi are best effort; this project does not guarantee fluent speech recognition or generation for every dialect. The assistant is instructed to ask before using an alternative. Live audio quality still needs testing with the chosen model and actual speakers.
+
+For multiple brands, voice receives prices, average stars out of five, review counts, and recommendations grouped by identical pack size. It recommends the highest average rating among in-stock options, breaks ties by review count then price, and asks the customer to choose. Seeded ratings are labelled demo reviews, not verified product quality.
 
 ## Run locally (Windows PowerShell)
 
@@ -27,15 +51,16 @@ npm run dev
 
 Open **http://localhost:5173** or **http://127.0.0.1:5173**, allow microphone access, and choose **Start talking**. Both local origins are allowed by default. Leave `VITE_API_ORIGIN` empty for local development to use Vite's REST/WebSocket proxy. Restart both servers after editing environment settings. Vite fails if port 5173 is occupied instead of silently switching to an unapproved origin. On macOS/Linux use `.venv/bin/python` instead of `.venv/Scripts/python`.
 
-Try “Amul ka aadha litre doodh add kar do”, “Mere cart mein kya hai?”, or “Show me the cheapest atta”. The eight requested seed products use the specified prices, including Amul Milk 500 ml at ₹29. Product size and number of packs are independent.
+Try “Amul ka aadha litre doodh add kar do”, “Mere cart mein kya hai?”, or “Show me the cheapest atta”. The expanded seed contains 24 products, 48 pack options and 72 labelled sample reviews, retaining Amul Milk 500 ml at ₹29. Product size and number of packs are independent.
 
 ## Behavior and boundaries
 
 - One continuous native-audio Gemini session per active browser interaction; 16 kHz PCM input, 24 kHz PCM playback, transcripts, interruption handling, bounded queues, session resumption and cleanup.
 - Search, add, update and remove work through either the UI or voice tools. Ambiguous requests are governed by the agent instruction to clarify; real model adherence requires live evaluation.
-- Order/cancellation/return tools **prepare** a five-minute confirmation. Review and press **Confirm / पुष्टि करें**. The backend never lets Gemini self-authorize a consequential action. Spoken confirmation alone is deliberately insufficient in this prototype.
+- Checkout collects billing name, delivery address and a coupon decision, then prepares a five-minute final quote. After its spoken summary finishes, say **confirm order** / **order confirm kardo**, or press **Confirm / पुष्टि करें**. The backend verifies observed user consent; Gemini cannot self-authorize. Cancellation and return proposals still require the button.
 - Checkout checks stock and prices again, writes historical snapshots and clears the cart atomically. Confirmation retries return the stored result; tool-call IDs and REST `Idempotency-Key` deduplicate retries.
-- Orders start `confirmed`; use **Simulate delivery** to test delivered-order returns. Cancellation restores inventory. Return requests do not process a refund or automatically restock inventory.
+- Orders have five persistent delivery stages, advanced under **My orders → Developer demo controls**. The **Support** tab files complaints and provides demo resolution controls. Reviews are editable 1–5 star ratings. Cancellation before dispatch restores inventory; returns require delivery and never process real refunds.
+- See the [expanded demo walkthrough](docs/demo-walkthrough.md) for fees/coupons, spoken scripts, the manual checkout flow, migration `0002`, and performance changes.
 - Guest shopping credentials are saved in browser local storage, hashed in the database, and required for both REST and voice. Clearing browser storage loses access to that guest basket. No accounts or cross-device sign-in are implemented.
 - SQLite and local files persist across restarts. Conversation transcripts stay in browser memory. Gemini resumption handles stay in backend memory for up to two hours; restarting the backend loses voice context, but commerce records remain.
 

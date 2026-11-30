@@ -9,7 +9,9 @@ from app.core.exceptions import DomainError
 from app.database.session import transaction, SessionLocal
 from app.models.entities import ShoppingSession, Cart, CartItem, Product, Inventory, Order, OrderItem, Return, Confirmation, ToolReceipt, now
 from app.repositories.catalogue import CatalogueRepository
-from app.schemas.tools import SCHEMAS, Confirm, OrderId
+from app.schemas.tools import SCHEMAS, Confirm, OrderId, ResolveTicket
+from app.services.demo_features import DemoFeatures
+from app.services.comparison import compare_products
 from app.utils.unit_normalizer import normalize_size
 from app.core.logging import session_id
 
@@ -28,13 +30,14 @@ def create_session(factory=SessionLocal):
     return {'token': token}
 
 
-def authenticate(db, token):
-    session = db.scalar(select(ShoppingSession).where(ShoppingSession.session_token == token_hash(token), ShoppingSession.status == 'active').with_for_update())
+def authenticate(db, token, lock=True):
+    statement = select(ShoppingSession).where(ShoppingSession.session_token == token_hash(token), ShoppingSession.status == 'active')
+    session = db.scalar(statement.with_for_update() if lock else statement)
     if not session: raise DomainError('Your shopping session is unavailable. Start a new session.', 401)
     return session
 
 
-class CommerceService:
+class CommerceService(DemoFeatures):
     def __init__(self, db, session):
         self.db, self.session = db, session
         self.catalogue = CatalogueRepository(db)
@@ -46,7 +49,8 @@ class CommerceService:
 
     def product_json(self, v):
         return {'id': v.product.id, 'variant_id': v.id, 'name': v.product.name, 'brand': v.product.brand, 'description': v.product.description,
-                'size': f'{v.variant_size} {v.unit}', 'price': v.price, 'stock': v.inventory.available_quantity - v.inventory.reserved_quantity, 'image_url': v.product.image_url}
+                'size': f'{v.variant_size} {v.unit}', 'price': v.price, 'stock': v.inventory.available_quantity - v.inventory.reserved_quantity, 'image_url': v.product.image_url,
+                'rating': self.rating_summary(v.product_id), 'aliases': v.product.aliases}
 
     def search_products(self, query='', size=None, cheapest=False):
         words = query.lower().split()
@@ -54,7 +58,11 @@ class CommerceService:
         values = [v for v in self.catalogue.variants() if all(w in f'{v.product.name} {v.product.aliases}'.lower() for w in words)
                   and (normalized is None or normalized == (v.variant_size, v.unit))]
         if cheapest: values.sort(key=lambda v: v.price)
-        return {'products': [self.product_json(v) for v in values]}
+        products = [self.product_json(v) for v in values]
+        options = {}
+        for p in products:
+            options.setdefault(p['id'], {'name': p['name'], 'description': p['description'], 'rating': p['rating'], 'variants': []})['variants'].append({'variant_id': p['variant_id'], 'size': p['size'], 'price': p['price'], 'stock': p['stock']})
+        return {'products': products, 'options': list(options.values()), 'comparisons': compare_products(products) if query.strip() else [], 'amount_unit': 'paise', 'currency': 'INR'}
 
     def get_product_details(self, product_id):
         p = self.db.get(Product, product_id)
@@ -63,11 +71,19 @@ class CommerceService:
 
     def check_product_availability(self, variant_id): return self.product_json(self.variant(variant_id))
 
-    def cart(self): return self.db.scalar(select(Cart).where(Cart.session_id == self.session.id))
+    def cart(self):
+        if not hasattr(self, '_cart'): self._cart = self.db.scalar(select(Cart).where(Cart.session_id == self.session.id))
+        return self._cart
     def items(self): return self.db.scalars(select(CartItem).where(CartItem.cart_id == self.cart().id).order_by(CartItem.variant_id)).all()
 
     def get_cart(self):
-        items = [{**self.product_json(self.variant(i.variant_id)), 'item_id': i.id, 'quantity': i.quantity} for i in self.items()]
+        from sqlalchemy.orm import joinedload
+        from app.models.entities import Variant
+        rows = self.items()
+        variants = {v.id: v for v in self.db.scalars(select(Variant).options(joinedload(Variant.product), joinedload(Variant.inventory)).where(Variant.id.in_([i.variant_id for i in rows])))} if rows else {}
+        if any(not variants[i.variant_id].is_active or not variants[i.variant_id].product.is_active for i in rows):
+            raise DomainError('An item in your cart is no longer available. Remove it before checkout.', 409)
+        items = [{**self.product_json(variants[i.variant_id]), 'item_id': i.id, 'quantity': i.quantity} for i in rows]
         return {'items': items, 'total': sum(i['price'] * i['quantity'] for i in items), 'currency': 'INR'}
 
     def add_to_cart(self, variant_id, quantity):
@@ -105,6 +121,9 @@ class CommerceService:
     def track_order(self, order_id):
         o = self.order(order_id)
         return {'id': o.id, 'order_number': o.order_number, 'status': o.status, 'total': o.total_amount, 'created_at': o.created_at.isoformat(), 'simulated': True,
+                'billing_name': o.billing_name, 'delivery_address': o.delivery_address, 'payment_method': o.payment_method,
+                'subtotal': o.subtotal, 'shipping': o.shipping_amount, 'discount': o.discount_amount, 'extra_charges': 0, 'coupon_code': o.coupon_code,
+                'timeline': self.order_timeline(o),
                 'items': [{'name': i.product_name_snapshot, 'size': i.variant_snapshot, 'quantity': i.quantity, 'price': i.unit_price} for i in o.items]}
 
     def get_order_history(self):
@@ -116,12 +135,21 @@ class CommerceService:
         return {'confirmation_required': True, 'confirmation_id': c.id, 'action': action, 'summary': payload, 'message': 'Review the details and press Confirm in the app. Nothing has been submitted yet.'}
 
     def place_order(self):
-        cart = self.get_cart()
-        if not cart['items']: raise DomainError('Your cart is empty.', 409)
-        return self.propose('place_order', cart)
+        quote = self.get_checkout_summary()
+        if not quote['items']: raise DomainError('Your cart is empty.', 409)
+        if not quote['ready']:
+            return {'checkout_required': True, 'summary': quote, 'message': 'Read the itemized summary aloud, collect the missing delivery details and ask which eligible coupon to apply. Use auto if the user asks for the best discount.'}
+        result = self.propose('place_order', quote)
+        result['message'] = 'Read every item, pack count, description, unit and line price, subtotal, delivery, discount and final total aloud. Then ask for an explicit confirm order or the Confirm button. This is cash on delivery, simulated only.'
+        return result
+
+    def confirm_order(self, confirmation_id):
+        confirmation = self.db.scalar(select(Confirmation).where(Confirmation.id == confirmation_id, Confirmation.session_id == self.session.id))
+        if not confirmation or confirmation.action != 'place_order': raise DomainError('A reviewed order confirmation is required.', 409)
+        return self.confirm_action(confirmation_id)
 
     def cancel_order(self, order_id):
-        if self.order(order_id).status != 'confirmed': raise DomainError('Only confirmed demo orders can be cancelled.', 409)
+        if self.order(order_id).status not in ('confirmed', 'packed'): raise DomainError('Only orders not yet dispatched can be cancelled.', 409)
         return self.propose('cancel_order', self.track_order(order_id))
 
     def request_return(self, order_id, reason):
@@ -137,8 +165,8 @@ class CommerceService:
 
     def simulate_delivery(self, order_id):
         o = self.order(order_id)
-        if o.status != 'confirmed': raise DomainError('Only confirmed orders can be marked delivered.', 409)
-        o.status = 'delivered'; self.db.flush()
+        if o.status not in ('confirmed', 'packed', 'dispatched', 'out_for_delivery'): raise DomainError('This order cannot be marked delivered.', 409)
+        while o.status != 'delivered': self.advance_order_stage(order_id)
         return self.track_order(o.id)
 
     def confirm_action(self, confirmation_id):
@@ -147,23 +175,28 @@ class CommerceService:
         if c.result is not None: return c.result
         if c.expires_at < now(): raise DomainError('Confirmation expired. Please request the action again.', 409)
         if c.action == 'place_order':
-            cart = self.get_cart()
-            if cart != c.payload: raise DomainError('Cart, price or availability changed. Review a new order confirmation.', 409)
+            cart = self.get_checkout_summary()
+            if not cart['ready'] or 'subtotal' not in c.payload or self.checkout_fingerprint(cart) != self.checkout_fingerprint(c.payload):
+                raise DomainError('Cart, delivery details, coupon or price changed. Review a new order confirmation.', 409)
             for i in cart['items']:
                 changed = self.db.execute(update(Inventory).where(Inventory.variant_id == i['variant_id'], Inventory.available_quantity - Inventory.reserved_quantity >= i['quantity']).values(available_quantity=Inventory.available_quantity - i['quantity']))
                 if not changed.rowcount: raise DomainError('An item is now out of stock.', 409)
-            o = Order(session_id=self.session.id, subtotal=cart['total'], total_amount=cart['total'])
+            o = Order(session_id=self.session.id, subtotal=cart['subtotal'], total_amount=cart['total'], billing_name=cart['billing_name'],
+                      delivery_address=cart['delivery_address'], shipping_amount=cart['shipping'], discount_amount=cart['discount'], coupon_code=cart['coupon_code'])
             self.db.add(o); self.db.flush()
             for i in cart['items']:
                 self.db.add(OrderItem(order_id=o.id, variant_id=i['variant_id'], product_name_snapshot=i['name'], variant_snapshot=i['size'], quantity=i['quantity'], unit_price=i['price'], total_price=i['price'] * i['quantity']))
+            self.add_order_event(o, 'confirmed')
+            self.draft().delivery_confirmed_at = None
             self.clear_cart(); self.db.flush()
             c.result = self.track_order(o.id)
         elif c.action == 'cancel_order':
             o = self.order(c.payload['id'])
-            if o.status != 'confirmed': raise DomainError('Order is no longer eligible for cancellation.', 409)
+            if o.status not in ('confirmed', 'packed'): raise DomainError('Order is no longer eligible for cancellation.', 409)
             for i in o.items:
                 self.db.execute(update(Inventory).where(Inventory.variant_id == i.variant_id).values(available_quantity=Inventory.available_quantity + i.quantity))
             o.status = 'cancelled'; self.db.flush()
+            self.add_order_event(o, 'cancelled')
             c.result = self.track_order(o.id)
         else:
             o = self.order(c.payload['id'])
@@ -175,13 +208,16 @@ class CommerceService:
 
 
 def dispatch(token, name, arguments, call_id=None, factory=SessionLocal, trusted=False):
-    schemas = {**SCHEMAS, **({'confirm_action': Confirm, 'simulate_delivery': OrderId} if trusted else {})}
+    if name == 'confirm_order' and not trusted:
+        raise DomainError('Explicit confirmation after the final order summary is required.', 409)
+    schemas = {**SCHEMAS, **({'confirm_action': Confirm, 'simulate_delivery': OrderId, 'advance_order_stage': OrderId, 'resolve_complaint': ResolveTicket} if trusted else {})}
     if name not in schemas: raise DomainError('Unknown operation.', 404)
     try: args = schemas[name].model_validate(arguments).model_dump()
     except ValidationError as exc: raise DomainError('Invalid arguments. Check the product, pack count and required fields.', 422) from exc
     fingerprint = hashlib.sha256(json.dumps([name, args], sort_keys=True).encode()).hexdigest()
     with transaction(factory) as db:
-        session = authenticate(db, token)
+        read_only = name in {'search_products', 'get_product_details', 'check_product_availability', 'get_cart', 'get_order_history', 'track_order', 'get_return_status', 'get_product_reviews', 'get_support_tickets', 'get_complaint_status', 'get_eligible_coupons'}
+        session = authenticate(db, token, lock=not read_only)
         session_id.set(session.id)
         if call_id:
             receipt = db.scalar(select(ToolReceipt).where(ToolReceipt.session_id == session.id, ToolReceipt.call_id == call_id))

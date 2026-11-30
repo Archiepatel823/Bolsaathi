@@ -44,6 +44,8 @@ Server messages:
 | tool_result | `name`, `ok`, `data` or `error`; refresh cart/catalogue/orders and show confirmation when present |
 | error | Sanitized `message`; stop capture and offer reconnect |
 
-All 14 required commerce tools are generated from strict Pydantic argument schemas. `confirm_action` and `simulate_delivery` are intentionally absent from Gemini's tool list. An AI tool cannot pass a guest token or arbitrary database query. Function responses preserve Google's call IDs. Exact tool-call retries return persistent receipts. Interrupted already-committed cart edits remain committed; they are not silently reversed.
+All 24 commerce/demo tools are generated from strict Pydantic argument schemas. `confirm_action` and `simulate_delivery` are intentionally absent from Gemini's tool list. An AI tool cannot pass a guest token or arbitrary database query. Function responses preserve Google's call IDs. Exact tool-call retries return persistent receipts. Interrupted already-committed cart edits remain committed; they are not silently reversed.
 
 Transport is bounded by a 15-minute application timeout, 20 simultaneous voice connections per process, one per guest, a 64 KiB browser outgoing-buffer cap, and a 30-second playback queue cap. Provider GoAway messages trigger bounded resumption attempts. Unexpected provider disconnects stop the session and expose manual reconnect; no uncertain user audio is replayed automatically.
+
+New checkout, coupon, review, tracking and support endpoints, plus the `review_ready` WebSocket consent control, are documented in [demo walkthrough](demo-walkthrough.md). Order proposals require delivery details and a coupon decision; incomplete checkout returns `checkout_required` instead of a confirmation ID.

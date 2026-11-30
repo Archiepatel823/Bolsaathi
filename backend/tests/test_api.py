@@ -12,6 +12,8 @@ def test_rest_workflow_and_errors(shop,monkeypatch):
         variant=products[0]['variant_id']
         assert client.post('/api/v1/cart/items',headers=headers,json={'variant_id':variant,'quantity':0}).status_code==422
         assert client.post('/api/v1/cart/items',headers=headers,json={'variant_id':variant,'quantity':1}).status_code==200
+        client.put('/api/v1/checkout/delivery',headers=headers,json={'billing_name':'Demo Customer','delivery_address':'12 Demo Street, Pune 411001'})
+        client.put('/api/v1/checkout/coupon',headers=headers,json={'code':'NONE'})
         proposal=client.post('/api/v1/orders',headers=headers).json()['data']
         order=client.post('/api/v1/confirmations',headers=headers,json={'confirmation_id':proposal['confirmation_id']}).json()['data']
         assert order['status']=='confirmed'

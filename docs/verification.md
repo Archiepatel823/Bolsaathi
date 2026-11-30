@@ -1,5 +1,15 @@
 # Verification record
 
+## Expanded demo update (2026-11-29)
+
+- 38 backend tests pass, including additive migration preservation, eligible/best coupon arithmetic, address/quote invalidation, review upsert, stage transitions, complaint ownership, exact voice-confirmation consent and bounded catalogue query count.
+- Six Chrome browser scenarios pass after correcting test selectors: manual checkout/cancellation/five-stage delivery/returns, mobile layout, desktop layout, microphone error handling, reviews/support resolution, and single-request cart edits.
+- TypeScript and production build pass; Alembic reports no schema drift on the local test database. Final checkout screenshot visually inspected.
+- Read-only Supabase verification found revision `0002`, no missing ORM columns, 24 products, 48 variants and 72 reviews. No remote migration or seed was executed during this verification.
+- Live multilingual audio was not exercised for this update. New checkout speech, comparison wording and live recognition of confirmation phrases still need a microphone demonstration.
+
+The following records describe the original prototype baseline.
+
 Development environment: Windows, Python 3.13, Node 24. Verification performed 2026-11-29.
 
 - Backend automated suite: 27 passing tests covering normalization, product variant filtering, cart operations, stock validation, checkout/cancellation/returns, authorization boundaries, confirmation expiry/staleness, replay protection, concurrent confirmation, persistence/snapshots, REST and mocked Gemini event streams.

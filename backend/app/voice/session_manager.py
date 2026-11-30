@@ -10,6 +10,7 @@ from app.core.exceptions import DomainError
 from app.services.commerce import dispatch, token_hash
 from app.voice.gemini_client import client, config
 from app.voice.tools import execute_tool
+from app.voice.consent import VoiceConsent
 
 log = logging.getLogger('bolsaathi')
 
@@ -32,7 +33,12 @@ class VoiceManager:
             token = hello.get('token', '')
             if hello.get('type') != 'auth' or not isinstance(token, str): raise DomainError('Authentication required.', 401)
             await asyncio.to_thread(dispatch, token, 'get_cart', {})
-            if not settings.gemini_api_key: raise DomainError('Voice is not configured. Add GEMINI_API_KEY to backend/.env. Shopping still works.', 503)
+            if 'language' in hello:
+                previous = await asyncio.to_thread(dispatch, token, 'get_language_preference', {})
+                await asyncio.to_thread(dispatch, token, 'set_response_language', {'language': hello['language'], 'user_requested_change': True})
+                if previous['language'] != hello['language']:
+                    self.handles.pop(token_hash(token), None)
+            if not settings.gemini_api_key: raise DomainError('Voice is not configured. Set GEMINI_API_KEY in the backend environment and restart it. Shopping still works.', 503)
             candidate = token_hash(token)
             if candidate in self.active: raise DomainError('Voice is already active in another tab.', 409)
             if len(self.active) >= 20: raise DomainError('Voice is busy. Try again shortly.', 429)
@@ -62,14 +68,16 @@ class VoiceManager:
 
     async def bridge(self, ws, token, key):
         sdk = client()
+        consent = VoiceConsent()
         try:
             for attempt in range(4):
                 handle = self.handles.get(key, (None, 0))[0]
-                async with sdk.aio.live.connect(model=settings.gemini_model, config=config(handle)) as live:
+                preference = await asyncio.to_thread(dispatch, token, 'get_language_preference', {})
+                async with sdk.aio.live.connect(model=settings.gemini_model, config=config(handle, preference['language'])) as live:
                     log.info('Gemini session connected')
                     await ws.send_json({'type': 'state', 'state': 'listening', 'resumed': bool(handle)})
-                    sender = asyncio.create_task(self.send(ws, live))
-                    receiver = asyncio.create_task(self.receive(ws, live, token, key))
+                    sender = asyncio.create_task(self.send(ws, live, consent))
+                    receiver = asyncio.create_task(self.receive(ws, live, token, key, consent))
                     try:
                         done, _ = await asyncio.wait([sender, receiver], return_when=asyncio.FIRST_COMPLETED)
                         for task in done: task.result()
@@ -83,7 +91,7 @@ class VoiceManager:
             await sdk.aio.aclose()
             log.info('Gemini session closed')
 
-    async def send(self, ws, live):
+    async def send(self, ws, live, consent=None):
         while True:
             event = await ws.receive()
             if event['type'] == 'websocket.disconnect': raise WebSocketDisconnect()
@@ -96,12 +104,15 @@ class VoiceManager:
                 if len(raw) > 4096: raise DomainError('Message too large.')
                 message = json.loads(raw)
                 if message.get('type') == 'text' and isinstance(message.get('text'), str) and 0 < len(message['text']) <= 2000:
+                    if consent: consent.observe(message['text'])
                     await live.send_realtime_input(text=message['text'])
+                elif message.get('type') == 'review_ready' and consent:
+                    consent.reviewed(message.get('confirmation_id'))
                 elif message.get('type') == 'audio_end':
                     await live.send_realtime_input(audio_stream_end=True)
                 else: raise DomainError('Unsupported voice message.')
 
-    async def receive(self, ws, live, token, key):
+    async def receive(self, ws, live, token, key, consent=None):
         while True:  # SDK receive iterator ends at each turn, not at the conversation.
             async for event in live.receive():
                 if event.session_resumption_update:
@@ -114,15 +125,20 @@ class VoiceManager:
                     if content.interrupted: await ws.send_json({'type': 'interrupted'})
                     for role, transcript in [('user', content.input_transcription), ('assistant', content.output_transcription)]:
                         if transcript and transcript.text:
+                            if role == 'user' and consent: consent.observe(transcript.text)
                             await ws.send_json({'type': 'transcript', 'role': role, 'text': transcript.text})
                             if role == 'user': await ws.send_json({'type': 'state', 'state': 'processing'})
                     if content.model_turn:
                         for part in content.model_turn.parts or []:
                             if part.inline_data and part.inline_data.data:
                                 await ws.send_json({'type': 'audio', 'data': base64.b64encode(part.inline_data.data).decode(), 'sample_rate': 24000})
-                    if content.turn_complete: await ws.send_json({'type': 'turn_complete'})
+                    if content.turn_complete:
+                        await ws.send_json({'type': 'turn_complete'})
+                        if consent: consent.text = ''
                 if event.tool_call:
                     for call in event.tool_call.function_calls:
-                        result = await execute_tool(token, call)
+                        result = await execute_tool(token, call, consent)
+                        if consent and result.get('data', {}).get('action') == 'place_order':
+                            consent.propose(result['data']['confirmation_id'])
                         await live.send_tool_response(function_responses=types.FunctionResponse(id=call.id, name=call.name, response=result))
                         await ws.send_json({'type': 'tool_result', 'name': call.name, **result})

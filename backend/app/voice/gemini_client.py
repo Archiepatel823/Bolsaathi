@@ -9,9 +9,9 @@ def client():
     return genai.Client(api_key=settings.gemini_api_key, http_options={'api_version': 'v1beta'})
 
 
-def config(handle=None):
+def config(handle=None, language='auto'):
     return types.LiveConnectConfig(
-        response_modalities=['AUDIO'], system_instruction=instructions(),
+        response_modalities=['AUDIO'], system_instruction=instructions(language),
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),
         tools=[types.Tool(function_declarations=declarations())],
