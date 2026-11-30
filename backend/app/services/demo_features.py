@@ -21,10 +21,9 @@ class DemoFeatures:
                 'note': 'Regional dialect quality varies; unlisted dialects are best effort.'}
 
     def set_response_language(self, language, user_requested_change=False):
-        current = self.session.preferred_language
-        if current != 'auto' and language != current and not user_requested_change:
-            return {**self.get_language_preference(), 'change_applied': False,
-                    'message': 'Keep the current response language unless the user requests or clearly switches to another language.'}
+        # The model calls this after detecting a clear, substantive language
+        # switch. Requiring an explicit request here prevented auto mode from
+        # following users who simply started speaking another language.
         self.session.preferred_language = language
         self.db.flush()
         return {**self.get_language_preference(), 'change_applied': True}

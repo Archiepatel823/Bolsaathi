@@ -1,0 +1,18 @@
+{
+  "planHash": "e4883272aff79e83b764cd30a74cc511671cd1db9b5e5296a6af95c973272f77",
+  "phase": "baseline",
+  "recordedAtUtc": "2026-11-30T07:50:20.4193568Z",
+  "retryCount": 0,
+  "resetBaseline": true,
+  "complete": false,
+  "runningStep": "production-build",
+  "partialOutput": "\r\n\u003E bolsaathi@1.0.0 build\r\n\u003E tsc -b \u0026\u0026 vite build\r\n\r\n",
+  "cleanupCompleted": true,
+  "result": {
+    "setupSucceeded": false,
+    "setupDurationMs": 0,
+    "setupFailureOutput": null,
+    "assertions": [],
+    "executions": []
+  }
+}
